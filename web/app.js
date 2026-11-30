@@ -26,6 +26,7 @@ let activeLayer = "streets";
 let selected = null;
 let groupIds = null;
 let voteState = null;
+let lagoonReport = null;
 let tileTimer;
 const visitedDetections = new Set();
 let nextRequest = 0;
@@ -337,28 +338,43 @@ function selectDetection(id, { fromGroup = false, advance = false } = {}) {
 function renderVote({ message = "", busy = false, error = false, retry = false } = {}) {
   for (const button of voteButtons) {
     button.disabled = busy || !voteState;
-    button.setAttribute("aria-pressed", String(voteState?.choice === button.dataset.choice));
+    button.setAttribute("aria-pressed", String(voteState?.review.choice === button.dataset.choice));
   }
   byId("vote-status").classList.toggle("error", error);
   byId("vote-status").textContent = message;
   byId("retry-votes").hidden = !retry;
   byId("tally").hidden = !voteState;
+  byId("legacy-tally").hidden = !voteState || voteState.correct + voteState.incorrect === 0;
   if (voteState) {
-    byId("tally").textContent = `${number.format(voteState.correct)} correct · ${number.format(voteState.incorrect)} incorrect`;
+    const { correct, incorrect } = voteState.review;
+    byId("tally").textContent = `${number.format(correct)} both correct · ${number.format(incorrect)} at least one wrong`;
+    byId("legacy-tally").textContent = `Earlier CAFO-only votes · ${number.format(voteState.correct)} correct · ${number.format(voteState.incorrect)} incorrect`;
   }
 }
 
-async function requestVotes({ signal, choice } = {}) {
+function renderLagoonReport({ message = "", busy = false } = {}) {
+  const button = byId("lagoon-report");
+  const reportLabel = selected.lagoon ? "Report no lagoon here" : "Report a missed lagoon";
+  button.textContent = lagoonReport?.reported ? "Undo lagoon report" : reportLabel;
+  button.disabled = busy || !lagoonReport;
+  byId("lagoon-report-status").textContent = message;
+  byId("lagoon-report-count").hidden = !lagoonReport?.count;
+  if (lagoonReport?.count) {
+    byId("lagoon-report-count").textContent = `${number.format(lagoonReport.count)} lagoon ${lagoonReport.count === 1 ? "report" : "reports"}`;
+  }
+}
+
+async function requestVotes({ signal, submission } = {}) {
   const response = await fetch(`/api/votes/${dataset.version}/${selected.id}`, {
     signal,
-    ...(choice && {
+    ...(submission && {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ choice }),
+      body: JSON.stringify(submission),
     }),
   });
   const data = await response.json().catch(() => null);
-  if (!response.ok || !data) {
+  if (!response.ok || !data?.review || !data?.lagoon) {
     throw new Error(data?.error ?? "Voting is temporarily unavailable. Try again shortly.");
   }
   return data;
@@ -369,33 +385,52 @@ async function loadVotes() {
   voteRequest?.abort();
   voteRequest = request;
   voteState = null;
+  lagoonReport = null;
   renderVote({ message: "Loading community votes…", busy: true });
+  renderLagoonReport();
   try {
     const state = await requestVotes({ signal: request.signal });
     if (request.signal.aborted) return;
-    if (state.correct + state.incorrect > 0) rememberVoted(selected.id);
+    if (state.correct + state.incorrect + state.review.correct + state.review.incorrect > 0) rememberVoted(selected.id);
     voteState = state;
-    renderVote({ message: state.choice ? "You can change your vote." : "" });
+    lagoonReport = state.lagoon;
+    renderVote({ message: state.review.choice ? "You can change your vote." : "" });
+    renderLagoonReport({ message: lagoonReport.reported ? "You reported a lagoon error." : "" });
   } catch (error) {
     if (!request.signal.aborted) renderVote({ message: error.message, retry: true, error: true });
   }
 }
 
 async function vote(choice) {
-  if (!selected || !voteState || voteState.choice === choice) return;
+  if (!selected || !voteState || voteState.review.choice === choice) return;
   const id = selected.id;
   const request = new AbortController();
   voteRequest = request;
   renderVote({ message: "Saving your vote…", busy: true });
   try {
     // A save can complete after the reviewer moves to another detection.
-    const state = await requestVotes({ choice });
+    const state = await requestVotes({ submission: { choice, scope: "combined" } });
     rememberVoted(id);
     if (request.signal.aborted) return;
     voteState = state;
     renderVote({ message: "Your vote was saved." });
   } catch (error) {
     if (!request.signal.aborted) renderVote({ message: error.message, error: true });
+  }
+}
+
+async function toggleLagoonReport() {
+  if (!selected || !lagoonReport) return;
+  const detection = selected;
+  const reported = !lagoonReport.reported;
+  renderLagoonReport({ message: "Saving…", busy: true });
+  try {
+    const state = await requestVotes({ submission: { reported } });
+    if (selected !== detection) return;
+    lagoonReport = state.lagoon;
+    renderLagoonReport({ message: reported ? "Lagoon report saved." : "Lagoon report removed." });
+  } catch (error) {
+    if (selected === detection) renderLagoonReport({ message: error.message });
   }
 }
 
@@ -482,6 +517,7 @@ byId("close-detail").addEventListener("click", () => closeReview());
 byId("close-group").addEventListener("click", () => closeReview());
 nextButton.addEventListener("click", findNextDetection);
 byId("retry-votes").addEventListener("click", loadVotes);
+byId("lagoon-report").addEventListener("click", toggleLagoonReport);
 byId("home").addEventListener("click", (event) => {
   if (!dataset || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();

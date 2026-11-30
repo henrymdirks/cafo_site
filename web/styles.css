@@ -90,6 +90,10 @@ h3 { font-size: .94rem; }
 .metadata .source-row { display: block; }
 .source-row dd { text-align: left; font-size: .8125rem; overflow-wrap: anywhere; margin-top: 4px; }
 .imagery-link { padding: 7px 0; background: none; border: 0; text-decoration: underline; text-underline-offset: 3px; color: var(--action); font-size: .875rem; font-weight: 650; }
+.lagoon-report { display: block; margin-inline-start: auto; padding: 5px 0 0; }
+.lagoon-report:disabled { opacity: .6; }
+.report-status { display: block; margin-top: 4px; color: var(--muted); font-size: .8125rem; font-weight: 500; }
+.report-status:empty { display: none; }
 .voting { margin-top: 14px; }
 .vote-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 10px; }
 .vote-buttons button { background: var(--panel); border: 1px solid #d4cbb9; border-radius: 7px; min-height: 40px; font-size: .9rem; font-weight: 650; }

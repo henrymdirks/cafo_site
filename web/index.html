@@ -82,20 +82,29 @@
           </div>
           <dl class="metadata">
             <div><dt>CAFO prediction</dt><dd id="cafo"></dd></div>
-            <div><dt>Lagoon prediction</dt><dd id="lagoon"></dd></div>
+            <div>
+              <dt>Lagoon prediction</dt>
+              <dd>
+                <span id="lagoon"></span>
+                <button class="imagery-link lagoon-report" id="lagoon-report" type="button" disabled></button>
+                <span class="report-status" id="lagoon-report-status" role="status"></span>
+                <span class="report-status" id="lagoon-report-count" hidden></span>
+              </dd>
+            </div>
             <div class="source-row"><dt>Source file</dt><dd id="source"></dd></div>
           </dl>
           <button class="imagery-link" id="inspect" type="button">View aerial imagery</button>
 
           <div class="voting">
-            <h3>Was the CAFO detection correct?</h3>
+            <h3>Are both the CAFO and lagoon classifications correct?</h3>
             <div class="vote-buttons">
-              <button type="button" data-choice="correct" aria-pressed="false" disabled><span aria-hidden="true">✓</span> Correct</button>
-              <button type="button" data-choice="incorrect" aria-pressed="false" disabled><span aria-hidden="true">×</span> Incorrect</button>
+              <button type="button" data-choice="correct" aria-pressed="false" disabled><span aria-hidden="true">✓</span> Both correct</button>
+              <button type="button" data-choice="incorrect" aria-pressed="false" disabled><span aria-hidden="true">×</span> At least one wrong</button>
             </div>
             <div class="vote-status" id="vote-status" role="status"></div>
             <button type="button" class="imagery-link" id="retry-votes" hidden>Retry loading votes</button>
             <p class="tally" id="tally" hidden></p>
+            <p class="tally" id="legacy-tally" hidden></p>
           </div>
         </div>
       </section>

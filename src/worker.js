@@ -4,15 +4,23 @@ const cookieName = "cafo_voter";
 const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const readVotes = `
   SELECT COALESCE(t.correct, 0) AS correct, COALESCE(t.incorrect, 0) AS incorrect,
-         (SELECT correct FROM votes WHERE dataset = ?1 AND detection_id = ?2 AND voter = ?3) AS choice
+         COALESCE(t.review_correct, 0) AS review_correct, COALESCE(t.review_incorrect, 0) AS review_incorrect,
+         v.correct AS choice, v.includes_lagoon,
+         (SELECT COUNT(*) FROM lagoon_reports WHERE dataset = ?1 AND detection_id = ?2) AS lagoon_reports,
+         EXISTS(SELECT 1 FROM lagoon_reports WHERE dataset = ?1 AND detection_id = ?2 AND voter = ?3) AS reported
   FROM (SELECT 1) AS detection
   LEFT JOIN vote_totals t ON t.dataset = ?1 AND t.detection_id = ?2
+  LEFT JOIN votes v ON v.dataset = ?1 AND v.detection_id = ?2 AND v.voter = ?3
 `;
 const saveVote = `
-  INSERT INTO votes (dataset, detection_id, voter, correct) VALUES (?1, ?2, ?3, ?4)
-  ON CONFLICT (dataset, detection_id, voter) DO UPDATE SET correct = excluded.correct
-  WHERE votes.correct != excluded.correct
+  INSERT INTO votes (dataset, detection_id, voter, correct, includes_lagoon) VALUES (?1, ?2, ?3, ?4, ?5)
+  ON CONFLICT (dataset, detection_id, voter) DO UPDATE SET
+    correct = excluded.correct, includes_lagoon = excluded.includes_lagoon
+  WHERE excluded.includes_lagoon >= votes.includes_lagoon
+    AND (votes.correct != excluded.correct OR votes.includes_lagoon != excluded.includes_lagoon)
 `;
+const addLagoonReport = `INSERT OR IGNORE INTO lagoon_reports (dataset, detection_id, voter) VALUES (?1, ?2, ?3)`;
+const removeLagoonReport = `DELETE FROM lagoon_reports WHERE dataset = ?1 AND detection_id = ?2 AND voter = ?3`;
 const votedPageSize = 4096;
 const listVoted = `
   SELECT detection_id FROM vote_totals
@@ -48,7 +56,7 @@ async function readVotedPage(request, db, url, version) {
   }
 }
 
-async function readChoice(request) {
+async function readSubmission(request) {
   const reader = request.body?.getReader();
   if (!reader) return null;
 
@@ -65,7 +73,7 @@ async function readChoice(request) {
     length += value.length;
   }
   try {
-    return JSON.parse(new TextDecoder().decode(bytes.subarray(0, length)))?.choice;
+    return JSON.parse(new TextDecoder().decode(bytes.subarray(0, length)));
   } catch {
     return null;
   }
@@ -100,26 +108,41 @@ export default {
       let result;
       if (request.method === "PUT") {
         if (request.headers.get("Origin") !== url.origin) {
-          return json({ error: "Vote requests must come from the map." }, 403);
+          return json({ error: "Review requests must come from the map." }, 403);
         }
-        if (!existing) return json({ error: "Allow browser cookies and reopen the detection to vote." }, 428);
+        if (!existing) return json({ error: "Allow browser cookies and reopen the detection to submit a review." }, 428);
         if (request.headers.get("Content-Type")?.split(";")[0] !== "application/json") {
-          return json({ error: "Invalid vote format." }, 415);
+          return json({ error: "Invalid review format." }, 415);
         }
-        const choice = await readChoice(request);
-        if (choice !== "correct" && choice !== "incorrect") {
-          return json({ error: "Choose Correct or Incorrect." }, 400);
+        const { choice, scope, reported } = (await readSubmission(request)) ?? {};
+        let write;
+        if (typeof reported === "boolean" && choice === undefined && scope === undefined) {
+          write = env.DB.prepare(reported ? addLagoonReport : removeLagoonReport).bind(dataset.version, id, voter);
+        } else if ((choice === "correct" || choice === "incorrect") && reported === undefined &&
+                   (scope === undefined || scope === "combined")) {
+          write = env.DB.prepare(saveVote)
+            .bind(dataset.version, id, voter, Number(choice === "correct"), Number(scope === "combined"));
+        } else {
+          return json({ error: "Invalid review submission." }, 400);
         }
-        const write = env.DB.prepare(saveVote).bind(dataset.version, id, voter, Number(choice === "correct"));
         const [, updated] = await env.DB.batch([write, read]);
         result = updated.results[0];
+        if (choice && scope === undefined && result.includes_lagoon) {
+          return json({ error: "Reload the map to use the updated review controls." }, 409);
+        }
       } else {
         result = await read.first();
       }
+      const choice = result.choice === null ? null : result.choice === 1 ? "correct" : "incorrect";
       return json({
-        correct: result.correct,
-        incorrect: result.incorrect,
-        choice: result.choice === null ? null : result.choice === 1 ? "correct" : "incorrect",
+        correct: result.correct - result.review_correct,
+        incorrect: result.incorrect - result.review_incorrect,
+        choice: result.includes_lagoon ? null : choice,
+        review: {
+          correct: result.review_correct, incorrect: result.review_incorrect,
+          choice: result.includes_lagoon ? choice : null,
+        },
+        lagoon: { count: result.lagoon_reports, reported: Boolean(result.reported) },
       }, 200, existing ? {} : { "Set-Cookie": cookie });
     } catch (error) {
       console.error("Vote database request failed", error);
