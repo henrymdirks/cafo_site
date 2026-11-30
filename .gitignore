@@ -2,4 +2,3 @@
 /dist/
 /.wrangler/
 /src/dataset.generated.json
-*.csv
