@@ -9,6 +9,8 @@ const voteButtons = Array.from(document.querySelectorAll("[data-choice]"));
 const layerButtons = Array.from(document.querySelectorAll("[data-layer]"));
 const filters = Array.from(document.querySelectorAll("[name=filter]"));
 const voteFilters = Array.from(document.querySelectorAll("[name=vote-filter]"));
+const nextButton = byId("next-detection");
+const nextStatus = byId("next-detection-status");
 const maxZoom = 19;
 const detectionViewMeters = 320;
 
@@ -25,6 +27,8 @@ let selected = null;
 let groupIds = null;
 let voteState = null;
 let tileTimer;
+const visitedDetections = new Set();
+let nextRequest = 0;
 
 function setMapNotice(message) {
   byId("map-notice").textContent = message;
@@ -34,6 +38,7 @@ function setMapNotice(message) {
 function failMap() {
   byId("map-count").textContent = "Detections unavailable";
   setMapNotice("The detection map could not load. Reload the page to try again.");
+  nextButton.disabled = true;
 }
 
 if (!window.L) {
@@ -233,6 +238,46 @@ function showPanel(panel, focus = false) {
   }
 }
 
+function resetNextSearch() {
+  nextRequest++;
+  nextButton.disabled = !selected || voteFilters.some((input) => input.checked && input.value !== voteFilter);
+  nextStatus.textContent = "";
+}
+
+function restartRoute() {
+  visitedDetections.clear();
+  if (selected) visitedDetections.add(selected.id);
+  resetNextSearch();
+}
+
+function findNextDetection() {
+  if (!selected || nextButton.disabled) return;
+  nextButton.disabled = true;
+  clusterWorker.postMessage({
+    next: { request: ++nextRequest, id: selected.id, visited: visitedDetections, lagoonOnly, voteFilter },
+  });
+}
+
+function receiveMapUpdate(event) {
+  const { nextRequest: request, nearestId } = event.data;
+  if (request === undefined) {
+    renderMarkers(event);
+    return;
+  }
+  if (request !== nextRequest) return;
+  if (nearestId === null) {
+    nextStatus.textContent = "No more detections match these filters.";
+    return;
+  }
+  if (voteFilter !== "all" && votedIds.has(nearestId) !== (voteFilter === "voted")) {
+    resetNextSearch();
+    findNextDetection();
+    return;
+  }
+  selectDetection(nearestId, { advance: true });
+  nextButton.focus({ preventScroll: true });
+}
+
 function closeReview(restoreFocus = true) {
   if (groupIds && selected && restoreFocus) {
     showGroup(groupIds);
@@ -241,6 +286,7 @@ function closeReview(restoreFocus = true) {
   voteRequest?.abort();
   selected = null;
   groupIds = null;
+  restartRoute();
   showPanel("empty");
   highlightSelected();
   if (restoreFocus) (focusMarker?.getElement() ?? byId("reset")).focus();
@@ -251,6 +297,7 @@ function showGroup(ids) {
   voteRequest?.abort();
   selected = null;
   groupIds = ids;
+  restartRoute();
   byId("group-title").textContent = `${number.format(ids.length)} nearby detections`;
   const items = ids.map((id) => {
     const item = document.createElement("li");
@@ -258,7 +305,7 @@ function showGroup(ids) {
     const point = readPoint(points, id);
     button.type = "button";
     button.textContent = `Detection ${number.format(id)} · ${percent.format(point.confidence)} CAFO probability`;
-    button.addEventListener("click", () => selectDetection(id, true));
+    button.addEventListener("click", () => selectDetection(id, { fromGroup: true }));
     item.append(button);
     return item;
   });
@@ -267,10 +314,13 @@ function showGroup(ids) {
   highlightSelected();
 }
 
-function selectDetection(id, fromGroup = false) {
+function selectDetection(id, { fromGroup = false, advance = false } = {}) {
   voteRequest?.abort();
   if (!fromGroup) groupIds = null;
   selected = readPoint(points, id);
+  if (!advance) visitedDetections.clear();
+  visitedDetections.add(id);
+  resetNextSearch();
   const { lat, lon, cafo, lagoon, confidence, lagoonConfidence, source } = selected;
   byId("detail-id").textContent = `Detection ${number.format(id)}`;
   byId("coordinates").textContent = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
@@ -278,7 +328,7 @@ function selectDetection(id, fromGroup = false) {
   byId("lagoon").textContent = `${lagoon ? "Detected" : "Not detected"} · ${percent.format(lagoonConfidence)}`;
   byId("lagoon").classList.toggle("lagoon", lagoon);
   byId("source").textContent = dataset.sources[source];
-  showPanel("detail", true);
+  showPanel("detail", !advance);
   focusDetection();
   highlightSelected();
   loadVotes();
@@ -362,7 +412,10 @@ function rememberVoted(id) {
       else closeReview(false);
     }
   }
-  if (voteFilter !== "all") queueViewport();
+  if (voteFilter !== "all") {
+    if (nextStatus.textContent) resetNextSearch();
+    queueViewport();
+  }
 }
 
 async function fetchVotedIds() {
@@ -387,6 +440,7 @@ async function fetchVotedIds() {
 async function applyVoteFilter(input) {
   const status = byId("vote-filter-status");
   status.textContent = "";
+  resetNextSearch();
   if (input.value !== "all" && Date.now() - voteIndexLoadedAt >= 30_000) {
     status.textContent = "Loading community vote status…";
     voteIndexRequest ??= fetchVotedIds().finally(() => {
@@ -399,6 +453,7 @@ async function applyVoteFilter(input) {
       if (input.checked) {
         voteFilters.find((option) => option.value === voteFilter).checked = true;
         status.textContent = error.message;
+        resetNextSearch();
       }
       return;
     }
@@ -409,6 +464,7 @@ async function applyVoteFilter(input) {
   voteFilter = input.value;
   const selectedMatches = !selected || voteFilter === "all" || votedIds.has(selected.id) === (voteFilter === "voted");
   if (!selectedMatches || groupIds) closeReview(false);
+  else restartRoute();
   queueViewport();
 }
 
@@ -418,11 +474,13 @@ layerButtons.forEach((button) => button.addEventListener("click", () => changeLa
 filters.forEach((input) => input.addEventListener("change", () => {
   lagoonOnly = input.value === "lagoon";
   if ((selected && lagoonOnly && !selected.lagoon) || groupIds) closeReview(false);
+  else restartRoute();
   queueViewport();
 }));
 voteFilters.forEach((input) => input.addEventListener("change", () => applyVoteFilter(input)));
 byId("close-detail").addEventListener("click", () => closeReview());
 byId("close-group").addEventListener("click", () => closeReview());
+nextButton.addEventListener("click", findNextDetection);
 byId("retry-votes").addEventListener("click", loadVotes);
 byId("home").addEventListener("click", (event) => {
   if (!dataset || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -460,7 +518,7 @@ async function loadMap() {
     const data = await response.arrayBuffer();
     if (data.byteLength !== dataset.count * recordBytes) throw new Error("Unexpected detection data size");
     clusterWorker = new Worker("/map-worker.js", { type: "module" });
-    clusterWorker.onmessage = renderMarkers;
+    clusterWorker.onmessage = receiveMapUpdate;
     clusterWorker.onerror = failMap;
     points = new DataView(data);
     clusterWorker.postMessage({ points: data });

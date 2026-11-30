@@ -1,6 +1,6 @@
 import { readPoint, recordBytes } from "./points.js";
 
-let x, y, lagoon, count;
+let x, y, latRadians, lagoon, count;
 let votedIds = new Set();
 
 function project(lat, lon) {
@@ -17,12 +17,41 @@ function initialize(data) {
   count = view.byteLength / recordBytes;
   x = new Float64Array(count);
   y = new Float64Array(count);
+  latRadians = new Float64Array(count);
   lagoon = new Uint8Array(count);
   for (let i = 0; i < count; i++) {
     const point = readPoint(view, i + 1);
     [x[i], y[i]] = project(point.lat, point.lon);
+    latRadians[i] = point.lat * Math.PI / 180;
     lagoon[i] = point.lagoon;
   }
+}
+
+function matchesFilters(index, lagoonOnly, voteFilter) {
+  return (!lagoonOnly || lagoon[index]) &&
+    (voteFilter === "all" || votedIds.has(index + 1) === (voteFilter === "voted"));
+}
+
+function findNearest({ request, id, visited, lagoonOnly, voteFilter }) {
+  const anchor = id - 1;
+  const latitude = latRadians[anchor];
+  const cosine = Math.cos(latitude);
+  let bestDistance = Infinity;
+  let nearestId = null;
+
+  for (let i = 0; i < count; i++) {
+    if (i === anchor || !matchesFilters(i, lagoonOnly, voteFilter) || visited.has(i + 1)) continue;
+    // The haversine term preserves distance order without converting each candidate to meters.
+    const northSouth = Math.sin((latRadians[i] - latitude) / 2) ** 2;
+    const eastWest = Math.sin((x[i] - x[anchor]) * Math.PI) ** 2;
+    const distance = northSouth + cosine * Math.cos(latRadians[i]) * eastWest;
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      nearestId = i + 1;
+    }
+  }
+
+  self.postMessage({ nextRequest: request, nearestId });
 }
 
 function query({ token, bounds, zoom, lagoonOnly, voteFilter }) {
@@ -34,8 +63,7 @@ function query({ token, bounds, zoom, lagoonOnly, voteFilter }) {
   let visible = 0;
 
   for (let i = 0; i < count; i++) {
-    if ((lagoonOnly && !lagoon[i]) || x[i] < left || x[i] > right || y[i] < top || y[i] > bottom) continue;
-    if (voteFilter !== "all" && votedIds.has(i + 1) !== (voteFilter === "voted")) continue;
+    if (x[i] < left || x[i] > right || y[i] < top || y[i] > bottom || !matchesFilters(i, lagoonOnly, voteFilter)) continue;
     visible++;
     const key = Math.floor(x[i] / cell) + Math.floor(y[i] / cell) * tilesAcross;
     let group = cells.get(key);
@@ -82,5 +110,6 @@ self.onmessage = ({ data }) => {
   if (data.points) initialize(data.points);
   else if (data.votedIds) votedIds = data.votedIds;
   else if (data.votedId) votedIds.add(data.votedId);
+  else if (data.next) findNearest(data.next);
   else query(data);
 };

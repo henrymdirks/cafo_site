@@ -73,6 +73,11 @@ h3 { font-size: .94rem; }
 .sidebar-foot { font-size: .8125rem; line-height: 1.5; color: var(--muted); margin: auto 0 0; }
 .icon-button { width: 35px; height: 35px; font-size: 1.3rem; border: 1px solid var(--border); border-radius: 7px; background: var(--panel); }
 .icon-button:hover, .reset:hover, .basemap button:hover { background: #eeeae0; }
+.detail-actions { display: flex; align-items: center; gap: 6px; }
+.next-detection { min-height: 35px; padding: 0 12px; border: 1px solid var(--action); border-radius: 7px; background: var(--action); color: white; font-size: .875rem; font-weight: 650; }
+.next-detection:hover:not(:disabled) { background: var(--ink); }
+.next-detection:disabled { opacity: .55; }
+#next-detection-status { margin: 0 0 9px; }
 .detail-location { display: flex; flex-wrap: wrap; gap: 5px 9px; align-items: center; }
 .detail-id { border-radius: 4px; padding: 3px 7px; background: var(--action-light); color: var(--action); font-weight: 680; font-size: .8125rem; }
 .coordinates, .tally { font-size: .875rem; color: var(--muted); font-variant-numeric: tabular-nums; }
