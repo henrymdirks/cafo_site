@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Explore and review mapped detections of concentrated animal feeding operations.">
+  <meta name="theme-color" content="#f7f5ef">
+  <title>CAFO Detection Map</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/leaflet/leaflet.js"></script>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-brand">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span>CAFO Detection Map</span>
+    </div>
+    <span class="header-context">Community review</span>
+  </header>
+
+  <main class="workspace">
+    <aside class="sidebar" aria-label="Detection review">
+      <div class="intro">
+        <p class="eyebrow">Map explorer</p>
+        <h1>Explore detections</h1>
+        <p>Review possible concentrated animal feeding operations and vote on whether the detection looks correct.</p>
+      </div>
+
+      <div class="dashboard">
+        <div class="dataset-stat"><strong id="total">—</strong><span>Mapped detections</span></div>
+        <div class="dataset-stat"><strong id="lagoon-total">—</strong><span>Lagoon detected</span></div>
+      </div>
+
+      <fieldset class="filter">
+        <legend>Show detections</legend>
+        <div class="segments">
+          <label><input type="radio" name="filter" value="all" checked><span>All locations</span></label>
+          <label><input type="radio" name="filter" value="lagoon"><span>With lagoon</span></label>
+        </div>
+      </fieldset>
+
+      <section id="review" class="review" aria-label="Selected detection">
+        <div id="empty">
+          <div class="section-head"><h2>Detection details</h2></div>
+          <div class="empty-state">
+            <span class="selection-icon" aria-hidden="true">◎</span>
+            <strong>Select a location</strong>
+            <p>Choose a numbered group to zoom in, then select a point to see its details and vote.</p>
+          </div>
+        </div>
+        <div id="group" hidden>
+          <div class="section-head"><h2 id="group-title" tabindex="-1"></h2><button class="icon-button" id="close-group" type="button" aria-label="Close location group">×</button></div>
+          <p class="muted">Choose a detection to review.</p>
+          <ul id="group-list" class="detection-list"></ul>
+        </div>
+        <div id="detail" hidden>
+          <div class="section-head"><h2 id="detail-title" tabindex="-1">Detection details</h2><button class="icon-button" id="close-detail" type="button" aria-label="Close detection">×</button></div>
+          <div class="detail-location">
+            <span class="detail-id" id="detail-id"></span>
+            <span class="coordinates" id="coordinates"></span>
+          </div>
+          <dl class="metadata">
+            <div><dt>CAFO prediction</dt><dd id="cafo"></dd></div>
+            <div><dt>Lagoon prediction</dt><dd id="lagoon"></dd></div>
+            <div class="source-row"><dt>Source file</dt><dd id="source"></dd></div>
+          </dl>
+          <button class="imagery-link" id="inspect" type="button">View aerial imagery</button>
+
+          <div class="voting">
+            <h3>Was the CAFO detection correct?</h3>
+            <div class="vote-buttons">
+              <button type="button" data-choice="correct" aria-pressed="false" disabled><span aria-hidden="true">✓</span> Correct</button>
+              <button type="button" data-choice="incorrect" aria-pressed="false" disabled><span aria-hidden="true">×</span> Incorrect</button>
+            </div>
+            <div class="vote-status" id="vote-status" role="status"></div>
+            <button type="button" class="imagery-link" id="retry-votes" hidden>Retry loading votes</button>
+            <p class="tally" id="tally" hidden></p>
+          </div>
+        </div>
+      </section>
+      <p class="sidebar-foot">Points show model predictions. Community votes record observations about those predictions.</p>
+    </aside>
+
+    <section class="map-area" aria-label="Explore the detection map">
+      <div id="map" aria-label="Map of CAFO detections"></div>
+      <div class="map-toolbar">
+        <div class="map-count" id="map-status" role="status">
+          <span class="status-dot" aria-hidden="true"></span><span id="map-count">Loading detections…</span>
+        </div>
+        <div class="basemap" role="group" aria-label="Map background">
+          <button type="button" data-layer="streets" aria-pressed="true">Streets</button>
+          <button type="button" data-layer="aerial" aria-pressed="false">Aerial</button>
+        </div>
+      </div>
+      <button id="reset" class="reset" type="button" aria-label="Reset map view" title="Reset map view" disabled><span aria-hidden="true">⌂</span></button>
+      <div class="legend" aria-label="Map legend">
+        <span><i class="legend-dot"></i> Detection</span>
+        <span><i class="legend-cluster">#</i> Grouped detections</span>
+      </div>
+      <div class="map-notice" id="map-notice" role="status" hidden></div>
+    </section>
+  </main>
+  <noscript>This map and its voting controls require JavaScript.</noscript>
+</body>
+</html>

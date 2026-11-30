@@ -1,0 +1,99 @@
+import dataset from "./dataset.generated.json";
+
+const cookieName = "cafo_voter";
+const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const readVotes = `
+  SELECT COALESCE(t.correct, 0) AS correct, COALESCE(t.incorrect, 0) AS incorrect,
+         (SELECT correct FROM votes WHERE dataset = ?1 AND detection_id = ?2 AND voter = ?3) AS choice
+  FROM (SELECT 1) AS detection
+  LEFT JOIN vote_totals t ON t.dataset = ?1 AND t.detection_id = ?2
+`;
+const saveVote = `
+  INSERT INTO votes (dataset, detection_id, voter, correct) VALUES (?1, ?2, ?3, ?4)
+  ON CONFLICT (dataset, detection_id, voter) DO UPDATE SET correct = excluded.correct
+  WHERE votes.correct != excluded.correct
+`;
+
+function json(data, status = 200, headers = {}) {
+  return Response.json(data, {
+    status,
+    headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...headers },
+  });
+}
+
+async function readChoice(request) {
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+
+  const bytes = new Uint8Array(100);
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (length + value.length > bytes.length) {
+      await reader.cancel();
+      return null;
+    }
+    bytes.set(value, length);
+    length += value.length;
+  }
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes.subarray(0, length)))?.choice;
+  } catch {
+    return null;
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+
+    const match = /^\/api\/votes\/([a-f0-9]{24})\/([1-9][0-9]{0,8})$/.exec(url.pathname);
+    if (!match) return json({ error: "Detection not found." }, 404);
+    if (match[1] !== dataset.version) return json({ error: "The dataset changed. Reload the map and try again." }, 409);
+    const id = Number(match[2]);
+    if (id > dataset.count) return json({ error: "Detection not found." }, 404);
+    if (request.method !== "GET" && request.method !== "PUT") {
+      return json({ error: "Method not allowed." }, 405, { Allow: "GET, PUT" });
+    }
+
+    const cookies = (request.headers.get("Cookie") || "").split(/;\s*/);
+    const incoming = cookies.find((cookie) => cookie.startsWith(cookieName + "="))?.slice(cookieName.length + 1);
+    const existing = uuidPattern.test(incoming ?? "");
+    const voter = existing ? incoming : crypto.randomUUID();
+    const cookie = `${cookieName}=${voter}; Path=/api/votes; Max-Age=31536000; HttpOnly; SameSite=Lax`
+      + (url.protocol === "https:" ? "; Secure" : "");
+
+    try {
+      const read = env.DB.prepare(readVotes).bind(dataset.version, id, voter);
+      let result;
+      if (request.method === "PUT") {
+        if (request.headers.get("Origin") !== url.origin) {
+          return json({ error: "Vote requests must come from the map." }, 403);
+        }
+        if (!existing) return json({ error: "Allow browser cookies and reopen the detection to vote." }, 428);
+        if (request.headers.get("Content-Type")?.split(";")[0] !== "application/json") {
+          return json({ error: "Invalid vote format." }, 415);
+        }
+        const choice = await readChoice(request);
+        if (choice !== "correct" && choice !== "incorrect") {
+          return json({ error: "Choose Correct or Incorrect." }, 400);
+        }
+        const write = env.DB.prepare(saveVote).bind(dataset.version, id, voter, Number(choice === "correct"));
+        const [, updated] = await env.DB.batch([write, read]);
+        result = updated.results[0];
+      } else {
+        result = await read.first();
+      }
+      return json({
+        correct: result.correct,
+        incorrect: result.incorrect,
+        choice: result.choice === null ? null : result.choice === 1 ? "correct" : "incorrect",
+      }, 200, existing ? {} : { "Set-Cookie": cookie });
+    } catch (error) {
+      console.error("Vote database request failed", error);
+      return json({ error: "Voting is temporarily unavailable. Try again shortly." }, 503);
+    }
+  },
+};

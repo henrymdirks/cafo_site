@@ -1,0 +1,376 @@
+import { readPoint, recordBytes } from "./points.js";
+
+const byId = (id) => document.getElementById(id);
+const number = new Intl.NumberFormat("en-US");
+const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 2 });
+const mobile = matchMedia("(max-width: 720px)");
+const voteButtons = Array.from(document.querySelectorAll("[data-choice]"));
+const layerButtons = Array.from(document.querySelectorAll("[data-layer]"));
+const filters = Array.from(document.querySelectorAll("[name=filter]"));
+const maxZoom = 19;
+
+let dataset, points, clusterWorker, moveFrame, voteRequest, focusMarker;
+let token = 0;
+let lagoonOnly = false;
+let activeLayer = "streets";
+let selected = null;
+let groupIds = null;
+let voteState = null;
+let tileTimer;
+
+function setMapNotice(message) {
+  byId("map-notice").textContent = message;
+  byId("map-notice").hidden = !message;
+}
+
+function failMap() {
+  byId("map-count").textContent = "Detections unavailable";
+  setMapNotice("The detection map could not load. Reload the page to try again.");
+}
+
+if (!window.L) {
+  failMap();
+  throw new Error("Leaflet failed to load");
+}
+
+const L = window.L;
+const map = L.map("map", {
+  zoomControl: false,
+  minZoom: 3,
+  zoomSnap: 0.5,
+  maxZoom,
+  maxBounds: [[-60, -179.99], [82, 179.99]],
+  maxBoundsViscosity: 1,
+}).setView([38.3, -96], 4);
+
+const baseLayers = {
+  streets: L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    className: "street-tiles",
+    noWrap: true,
+    maxZoom,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  }),
+  aerial: L.tileLayer("https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}", {
+    noWrap: true,
+    maxZoom,
+    // Scale the imagery at closer zooms. USGS does not reliably serve tiles above 16.
+    maxNativeZoom: 16,
+    attribution: 'Imagery USDA / <a href="https://www.usgs.gov/programs/national-geospatial-program/national-map">USGS The National Map</a>',
+  }),
+};
+for (const [name, layer] of Object.entries(baseLayers)) {
+  layer.on("tileerror", () => {
+    if (name !== activeLayer) return;
+    clearTimeout(tileTimer);
+    tileTimer = setTimeout(() => setMapNotice("Some background map tiles are unavailable."), 180);
+  });
+  layer.on("loading", () => {
+    if (name === activeLayer) {
+      clearTimeout(tileTimer);
+      setMapNotice("");
+    }
+  });
+}
+baseLayers.streets.addTo(map);
+map.attributionControl.setPrefix(false);
+L.control.zoom({ position: "topright" }).addTo(map);
+const markers = new Map();
+const selectionPane = map.createPane("selection");
+selectionPane.style.zIndex = "625";
+selectionPane.style.pointerEvents = "none";
+const selectionRing = L.circleMarker([0, 0], {
+  pane: "selection", interactive: false, radius: 12, color: "#fffefa",
+  weight: 2, fill: false,
+});
+
+function changeLayer(name) {
+  if (activeLayer === name) return;
+  map.removeLayer(baseLayers[activeLayer]);
+  clearTimeout(tileTimer);
+  setMapNotice("");
+  activeLayer = name;
+  baseLayers[name].addTo(map);
+  layerButtons.forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.layer === name)));
+}
+
+function fitDataset() {
+  if (!dataset) return;
+  const padding = mobile.matches ? [22, 28] : [45, 55];
+  map.fitBounds(dataset.bounds, { padding, animate: false });
+}
+
+function queueViewport() {
+  if (!points || !clusterWorker) return;
+  cancelAnimationFrame(moveFrame);
+  const nextToken = ++token;
+  moveFrame = requestAnimationFrame(() => {
+    const bounds = map.getBounds();
+    clusterWorker.postMessage({
+      token: nextToken,
+      zoom: map.getZoom(),
+      lagoonOnly,
+      bounds: {
+        north: bounds.getNorth(), south: bounds.getSouth(),
+        west: bounds.getWest(), east: bounds.getEast(),
+      },
+    });
+  });
+}
+
+function markerIcon(group) {
+  if (group.count === 1) {
+    const point = readPoint(points, group.id);
+    const variant = point.lagoon ? " lagoon" : "";
+    const active = selected?.id === point.id ? " active" : "";
+    return L.divIcon({
+      className: "detection-marker", html: `<span class="marker-ring${variant}${active}"></span>`, iconSize: [32, 32],
+    });
+  }
+  // Scale by orders of magnitude so small groups stay readable and large ones stay bounded.
+  const size = Math.min(76, Math.round(25 + 10 * Math.log10(group.count)));
+  const variant = group.count < 10 ? " cluster-small" : group.count >= 1000 ? " cluster-busy" : "";
+  return L.divIcon({
+    className: "detection-marker",
+    html: `<span class="marker-cluster${variant}">${compact.format(group.count)}</span>`,
+    iconSize: [size, size],
+  });
+}
+
+function renderMarkers({ data }) {
+  if (data.token !== token) return;
+  byId("map-count").textContent = `${number.format(data.visible)} in view`;
+  const current = new Set(data.groups.map((group) => group.key));
+  for (const [key, marker] of markers) {
+    if (!current.has(key)) {
+      marker.remove();
+      markers.delete(key);
+    }
+  }
+  for (const group of data.groups) {
+    const label = group.count === 1
+      ? `Review detection ${group.id}`
+      : `${number.format(group.count)} detections, ${group.ids ? "choose a detection" : "zoom in"}`;
+    let marker = markers.get(group.key);
+    if (!marker) {
+      marker = L.marker([group.lat, group.lon], {
+        icon: markerIcon(group), title: label, alt: label,
+      }).addTo(map);
+      marker.on("click", () => activateMarker(marker));
+      markers.set(group.key, marker);
+    } else {
+      if (marker.group.count !== group.count) marker.setIcon(markerIcon(group));
+      marker.setLatLng([group.lat, group.lon]);
+    }
+    marker.group = group;
+    const element = marker.getElement();
+    element.title = label;
+    element.setAttribute("aria-label", label);
+  }
+  highlightSelected();
+}
+
+function highlightSelected() {
+  const position = selected && [selected.lat, selected.lon];
+  const inspect = position && map.getZoom() >= 16;
+  const selectedPixel = inspect && map.latLngToLayerPoint(position);
+  if (inspect && !markers.has(`point-${selected.id}`)) {
+    selectionRing.setLatLng(position).addTo(map);
+  } else {
+    selectionRing.remove();
+  }
+  for (const [key, marker] of markers) {
+    const active = key === `point-${selected?.id}`;
+    const element = marker.getElement();
+    const ring = element.querySelector(".marker-ring");
+    ring?.classList.toggle("active", active);
+    // Clear any numbered cluster that would cover the site under review.
+    const covered = selectedPixel && !ring &&
+      selectedPixel.distanceTo(map.latLngToLayerPoint(marker.getLatLng())) < marker.options.icon.options.iconSize[0] / 2;
+    element.hidden = Boolean(covered);
+    marker.setZIndexOffset(active ? 1000 : 0);
+  }
+}
+
+function activateMarker(marker) {
+  const { group } = marker;
+  if (group.count === 1) {
+    focusMarker = marker;
+    selectDetection(group.id);
+  } else if (group.ids) {
+    focusMarker = marker;
+    showGroup(group.ids);
+  } else {
+    closeReview(false);
+    map.setView(group.center, Math.min(map.getZoom() + 2, 17));
+  }
+}
+
+function showPanel(panel, focus = false) {
+  ["empty", "group", "detail"].forEach((name) => { byId(name).hidden = name !== panel; });
+  if (focus) {
+    byId(`${panel}-title`).focus({ preventScroll: true });
+    byId("review").scrollIntoView({ block: "nearest" });
+  }
+}
+
+function closeReview(restoreFocus = true) {
+  if (groupIds && selected && restoreFocus) {
+    showGroup(groupIds);
+    return;
+  }
+  voteRequest?.abort();
+  selected = null;
+  groupIds = null;
+  showPanel("empty");
+  highlightSelected();
+  if (restoreFocus) (focusMarker?.getElement() ?? byId("reset")).focus();
+  focusMarker = null;
+}
+
+function showGroup(ids) {
+  voteRequest?.abort();
+  selected = null;
+  groupIds = ids;
+  byId("group-title").textContent = `${number.format(ids.length)} nearby detections`;
+  const items = ids.map((id) => {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    const point = readPoint(points, id);
+    button.type = "button";
+    button.textContent = `Detection ${number.format(id)} · ${percent.format(point.confidence)} CAFO probability`;
+    button.addEventListener("click", () => selectDetection(id, true));
+    item.append(button);
+    return item;
+  });
+  byId("group-list").replaceChildren(...items);
+  showPanel("group", true);
+  highlightSelected();
+}
+
+function selectDetection(id, fromGroup = false) {
+  voteRequest?.abort();
+  if (!fromGroup) groupIds = null;
+  selected = readPoint(points, id);
+  const { lat, lon, cafo, lagoon, confidence, lagoonConfidence, source } = selected;
+  byId("detail-id").textContent = `Detection ${number.format(id)}`;
+  byId("coordinates").textContent = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+  byId("cafo").textContent = `${cafo ? "Detected" : "Not detected"} · ${percent.format(confidence)}`;
+  byId("lagoon").textContent = `${lagoon ? "Detected" : "Not detected"} · ${percent.format(lagoonConfidence)}`;
+  byId("source").textContent = dataset.sources[source];
+  showPanel("detail", true);
+  highlightSelected();
+  loadVotes();
+}
+
+function renderVote({ message = "", busy = false, error = false, retry = false } = {}) {
+  for (const button of voteButtons) {
+    button.disabled = busy || !voteState;
+    button.setAttribute("aria-pressed", String(voteState?.choice === button.dataset.choice));
+  }
+  byId("vote-status").classList.toggle("error", error);
+  byId("vote-status").textContent = message;
+  byId("retry-votes").hidden = !retry;
+  byId("tally").hidden = !voteState;
+  if (voteState) {
+    byId("tally").textContent = `${number.format(voteState.correct)} correct · ${number.format(voteState.incorrect)} incorrect`;
+  }
+}
+
+async function requestVotes({ signal, choice } = {}) {
+  const response = await fetch(`/api/votes/${dataset.version}/${selected.id}`, {
+    signal,
+    ...(choice && {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ choice }),
+    }),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) {
+    throw new Error(data?.error ?? "Voting is temporarily unavailable. Try again shortly.");
+  }
+  return data;
+}
+
+async function loadVotes() {
+  const request = new AbortController();
+  voteRequest?.abort();
+  voteRequest = request;
+  voteState = null;
+  renderVote({ message: "Loading community votes…", busy: true });
+  try {
+    const state = await requestVotes({ signal: request.signal });
+    if (request.signal.aborted) return;
+    voteState = state;
+    renderVote({ message: state.choice ? "You can change your vote." : "" });
+  } catch (error) {
+    if (!request.signal.aborted) renderVote({ message: error.message, retry: true, error: true });
+  }
+}
+
+async function vote(choice) {
+  if (!selected || !voteState || voteState.choice === choice) return;
+  const request = new AbortController();
+  voteRequest = request;
+  renderVote({ message: "Saving your vote…", busy: true });
+  try {
+    const state = await requestVotes({ choice, signal: request.signal });
+    if (request.signal.aborted) return;
+    voteState = state;
+    renderVote({ message: "Your vote was saved." });
+  } catch (error) {
+    if (!request.signal.aborted) renderVote({ message: error.message, error: true });
+  }
+}
+
+map.on("moveend zoomend resize", queueViewport);
+new ResizeObserver(() => map.invalidateSize({ debounceMoveend: true })).observe(byId("map"));
+layerButtons.forEach((button) => button.addEventListener("click", () => changeLayer(button.dataset.layer)));
+filters.forEach((input) => input.addEventListener("change", () => {
+  lagoonOnly = input.value === "lagoon";
+  if ((selected && lagoonOnly && !selected.lagoon) || groupIds) closeReview(false);
+  queueViewport();
+}));
+byId("close-detail").addEventListener("click", () => closeReview());
+byId("close-group").addEventListener("click", () => closeReview());
+byId("retry-votes").addEventListener("click", loadVotes);
+byId("reset").addEventListener("click", () => {
+  closeReview(false);
+  fitDataset();
+});
+byId("inspect").addEventListener("click", () => {
+  if (!selected) return;
+  changeLayer("aerial");
+  map.setView([selected.lat, selected.lon], Math.max(map.getZoom(), 16));
+  if (mobile.matches) byId("map").scrollIntoView({ block: "start" });
+});
+voteButtons.forEach((button) => button.addEventListener("click", () => vote(button.dataset.choice)));
+
+async function loadMap() {
+  try {
+    const summary = await fetch("/dataset.json", { cache: "no-cache" });
+    if (!summary.ok) throw new Error("Dataset metadata unavailable");
+    dataset = await summary.json();
+    byId("total").textContent = number.format(dataset.count);
+    byId("lagoon-total").textContent = number.format(dataset.lagoonCount);
+    byId("reset").disabled = false;
+    fitDataset();
+
+    const response = await fetch(`/points-${dataset.version}.bin`);
+    if (!response.ok) throw new Error("Detection data unavailable");
+    const data = await response.arrayBuffer();
+    if (data.byteLength !== dataset.count * recordBytes) throw new Error("Unexpected detection data size");
+    clusterWorker = new Worker("/map-worker.js", { type: "module" });
+    clusterWorker.onmessage = renderMarkers;
+    clusterWorker.onerror = failMap;
+    points = new DataView(data);
+    clusterWorker.postMessage({ points: data });
+    queueViewport();
+  } catch (error) {
+    console.error(error);
+    failMap();
+  }
+}
+
+loadMap();
