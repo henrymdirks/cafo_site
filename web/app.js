@@ -10,7 +10,7 @@ const layerButtons = Array.from(document.querySelectorAll("[data-layer]"));
 const filters = Array.from(document.querySelectorAll("[name=filter]"));
 const voteFilters = Array.from(document.querySelectorAll("[name=vote-filter]"));
 const maxZoom = 19;
-const detectionViewMeters = 180;
+const detectionViewMeters = 320;
 
 let dataset, points, clusterWorker, moveFrame, voteRequest, focusMarker;
 let token = 0;
