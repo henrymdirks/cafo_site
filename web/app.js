@@ -87,8 +87,8 @@ const selectionPane = map.createPane("selection");
 selectionPane.style.zIndex = "625";
 selectionPane.style.pointerEvents = "none";
 const selectionRing = L.circleMarker([0, 0], {
-  pane: "selection", interactive: false, radius: 12, color: "#fffefa",
-  weight: 2, fill: false,
+  pane: "selection", interactive: false, radius: 12, className: "selection-ring",
+  weight: 3, fill: false,
 });
 
 function changeLayer(name) {
@@ -138,19 +138,18 @@ function queueViewport() {
 
 function markerIcon(group) {
   if (group.count === 1) {
-    const point = readPoint(points, group.id);
-    const variant = point.lagoon ? " lagoon" : "";
-    const active = selected?.id === point.id ? " active" : "";
+    const variant = group.lagoonCount ? " lagoon" : "";
+    const active = selected?.id === group.id ? " active" : "";
     return L.divIcon({
       className: "detection-marker", html: `<span class="marker-ring${variant}${active}"></span>`, iconSize: [32, 32],
     });
   }
   // Scale by orders of magnitude so small groups stay readable and large ones stay bounded.
   const size = Math.min(76, Math.round(25 + 10 * Math.log10(group.count)));
-  const variant = group.count < 10 ? " cluster-small" : group.count >= 1000 ? " cluster-busy" : "";
+  const lagoonShare = 100 * group.lagoonCount / group.count;
   return L.divIcon({
     className: "detection-marker",
-    html: `<span class="marker-cluster${variant}">${compact.format(group.count)}</span>`,
+    html: `<span class="marker-cluster" style="--lagoon-share: ${lagoonShare}%">${compact.format(group.count)}</span>`,
     iconSize: [size, size],
   });
 }
@@ -167,8 +166,8 @@ function renderMarkers({ data }) {
   }
   for (const group of data.groups) {
     const label = group.count === 1
-      ? `Review detection ${group.id}`
-      : `${number.format(group.count)} detections, ${group.ids ? "choose a detection" : "zoom in"}`;
+      ? `Review detection ${group.id}, ${group.lagoonCount ? "with lagoon" : "no lagoon"}`
+      : `${number.format(group.count)} detections, ${number.format(group.lagoonCount)} with lagoon, ${group.ids ? "choose a detection" : "zoom in"}`;
     let marker = markers.get(group.key);
     if (!marker) {
       marker = L.marker([group.lat, group.lon], {
@@ -177,7 +176,9 @@ function renderMarkers({ data }) {
       marker.on("click", () => activateMarker(marker));
       markers.set(group.key, marker);
     } else {
-      if (marker.group.count !== group.count) marker.setIcon(markerIcon(group));
+      if (marker.group.count !== group.count || marker.group.lagoonCount !== group.lagoonCount) {
+        marker.setIcon(markerIcon(group));
+      }
       marker.setLatLng([group.lat, group.lon]);
     }
     marker.group = group;
@@ -193,7 +194,7 @@ function highlightSelected() {
   const inspect = position && map.getZoom() >= 16;
   const selectedPixel = inspect && map.latLngToLayerPoint(position);
   if (inspect && !markers.has(`point-${selected.id}`)) {
-    selectionRing.setLatLng(position).addTo(map);
+    selectionRing.setLatLng(position).setStyle({ color: selected.lagoon ? "var(--lagoon)" : "var(--no-lagoon)" }).addTo(map);
   } else {
     selectionRing.remove();
   }
@@ -275,6 +276,7 @@ function selectDetection(id, fromGroup = false) {
   byId("coordinates").textContent = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
   byId("cafo").textContent = `${cafo ? "Detected" : "Not detected"} · ${percent.format(confidence)}`;
   byId("lagoon").textContent = `${lagoon ? "Detected" : "Not detected"} · ${percent.format(lagoonConfidence)}`;
+  byId("lagoon").classList.toggle("lagoon", lagoon);
   byId("source").textContent = dataset.sources[source];
   showPanel("detail", true);
   focusDetection();
@@ -422,6 +424,20 @@ voteFilters.forEach((input) => input.addEventListener("change", () => applyVoteF
 byId("close-detail").addEventListener("click", () => closeReview());
 byId("close-group").addEventListener("click", () => closeReview());
 byId("retry-votes").addEventListener("click", loadVotes);
+byId("home").addEventListener("click", (event) => {
+  if (!dataset || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  closeReview(false);
+  lagoonOnly = false;
+  voteFilter = "all";
+  for (const input of [...filters, ...voteFilters]) input.checked = input.defaultChecked;
+  byId("vote-filter-status").textContent = "";
+  changeLayer("streets");
+  fitDataset();
+  queueViewport();
+  document.querySelector(".sidebar").scrollTop = 0;
+  window.scrollTo(0, 0);
+});
 byId("reset").addEventListener("click", () => {
   closeReview(false);
   fitDataset();

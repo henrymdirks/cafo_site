@@ -14,10 +14,10 @@
 </head>
 <body>
   <header class="site-header">
-    <div class="site-brand">
-      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    <a class="site-brand" id="home" href="/" aria-label="CAFO Detection Map home">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
       <span>CAFO Detection Map</span>
-    </div>
+    </a>
     <span class="header-context">Community review</span>
   </header>
 
@@ -108,8 +108,9 @@
       </div>
       <button id="reset" class="reset" type="button" aria-label="Reset map view" title="Reset map view" disabled><span aria-hidden="true">⌂</span></button>
       <div class="legend" aria-label="Map legend">
-        <span><i class="legend-dot"></i> Detection</span>
-        <span><i class="legend-cluster">#</i> Grouped detections</span>
+        <span><i class="legend-dot" aria-hidden="true"></i> No lagoon</span>
+        <span><i class="legend-dot lagoon" aria-hidden="true"></i> With lagoon</span>
+        <span><i class="legend-cluster" aria-hidden="true">#</i> Cluster</span>
       </div>
       <div class="map-notice" id="map-notice" role="status" hidden></div>
     </section>

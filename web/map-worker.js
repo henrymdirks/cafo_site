@@ -40,11 +40,12 @@ function query({ token, bounds, zoom, lagoonOnly, voteFilter }) {
     const key = Math.floor(x[i] / cell) + Math.floor(y[i] / cell) * tilesAcross;
     let group = cells.get(key);
     if (!group) {
-      group = { key, count: 0, x: 0, y: 0, id: i + 1 };
+      group = { key, count: 0, lagoonCount: 0, x: 0, y: 0, id: i + 1 };
       if (zoom >= 17) group.ids = [];
       cells.set(key, group);
     }
     group.count++;
+    group.lagoonCount += lagoon[i];
     group.x += x[i];
     group.y += y[i];
     group.ids?.push(i + 1);
@@ -66,6 +67,7 @@ function query({ token, bounds, zoom, lagoonOnly, voteFilter }) {
     return {
       key: cluster ? `group-${zoom}-${group.key}` : `point-${group.id}`,
       count: group.count,
+      lagoonCount: group.lagoonCount,
       id: group.id,
       ids: group.ids,
       lon: longitude(markerX),
