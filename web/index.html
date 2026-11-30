@@ -34,13 +34,24 @@
         <div class="dataset-stat"><strong id="lagoon-total">—</strong><span>Lagoon detected</span></div>
       </div>
 
-      <fieldset class="filter">
-        <legend>Show detections</legend>
-        <div class="segments">
-          <label><input type="radio" name="filter" value="all" checked><span>All locations</span></label>
-          <label><input type="radio" name="filter" value="lagoon"><span>With lagoon</span></label>
-        </div>
-      </fieldset>
+      <div class="map-filters">
+        <fieldset class="filter" id="vote-filter" disabled>
+          <legend>Community vote status</legend>
+          <div class="segments vote-segments">
+            <label><input type="radio" name="vote-filter" value="all" checked><span>All CAFOs</span></label>
+            <label><input type="radio" name="vote-filter" value="unvoted"><span>No votes</span></label>
+            <label><input type="radio" name="vote-filter" value="voted"><span>Has votes</span></label>
+          </div>
+          <p id="vote-filter-status" class="filter-status" role="status"></p>
+        </fieldset>
+        <fieldset class="filter">
+          <legend>Lagoon filter</legend>
+          <div class="segments">
+            <label><input type="radio" name="filter" value="all" checked><span>All locations</span></label>
+            <label><input type="radio" name="filter" value="lagoon"><span>With lagoon</span></label>
+          </div>
+        </fieldset>
+      </div>
 
       <section id="review" class="review" aria-label="Selected detection">
         <div id="empty">

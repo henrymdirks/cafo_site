@@ -48,9 +48,13 @@ button:disabled { cursor: default; }
 .dataset-stat strong, .dataset-stat span { display: block; }
 .dataset-stat strong { font-size: 1.55rem; font-weight: 710; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
 .dataset-stat span { font-size: .8125rem; margin-top: 3px; color: var(--muted); }
+.map-filters { display: grid; gap: 14px; }
 .filter { border: 0; margin: 0; padding: 0; min-width: 0; }
 .filter legend { margin: 0 0 9px; padding: 0; font-size: .875rem; font-weight: 680; }
 .segments { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--border); background: #eeeae0; border-radius: var(--radius); padding: 3px; gap: 3px; }
+.vote-segments { grid-template-columns: repeat(3, 1fr); }
+.filter-status { color: var(--muted); font-size: .875rem; margin: 7px 0 0; }
+.filter-status:empty { display: none; }
 .segments label { position: relative; display: grid; text-align: center; cursor: pointer; }
 .segments input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .segments span { padding: 8px 4px; border: 1px solid transparent; border-radius: 6px; font-size: .875rem; color: var(--muted); }
@@ -138,6 +142,7 @@ h3 { font-size: .94rem; }
   .workspace { display: flex; flex-direction: column; height: auto; min-height: 0; }
   .map-area { order: -1; height: 57svh; min-height: 315px; }
   .sidebar { overflow: visible; border-right: 0; border-top: 1px solid var(--border); padding: 21px 16px; gap: 19px; }
+  .review:has(#detail:not([hidden])) { order: -1; border-top: 0; padding-top: 0; }
   .intro h1 { white-space: normal; }
   .map-toolbar { top: 10px; inset-inline: 10px; }
   .leaflet-top.leaflet-right .leaflet-control-zoom { margin-right: 10px; margin-top: 59px; }

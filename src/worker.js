@@ -13,12 +13,39 @@ const saveVote = `
   ON CONFLICT (dataset, detection_id, voter) DO UPDATE SET correct = excluded.correct
   WHERE votes.correct != excluded.correct
 `;
+const votedPageSize = 4096;
+const listVoted = `
+  SELECT detection_id FROM vote_totals
+  WHERE dataset = ?1 AND detection_id > ?2 AND detection_id <= ?3
+    AND (correct > 0 OR incorrect > 0)
+  ORDER BY detection_id
+  LIMIT ?4
+`;
 
 function json(data, status = 200, headers = {}) {
   return Response.json(data, {
     status,
     headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...headers },
   });
+}
+
+async function readVotedPage(request, db, url, version) {
+  if (version !== dataset.version) return json({ error: "The dataset changed. Reload the map and try again." }, 409);
+  if (request.method !== "GET") return json({ error: "Method not allowed." }, 405, { Allow: "GET" });
+  const after = url.searchParams.get("after") ?? "0";
+  if (!/^(0|[1-9][0-9]{0,8})$/.test(after) || Number(after) > dataset.count) {
+    return json({ error: "Invalid detection cursor." }, 400);
+  }
+
+  try {
+    const { results } = await db.prepare(listVoted)
+      .bind(version, Number(after), dataset.count, votedPageSize + 1).all();
+    const ids = results.slice(0, votedPageSize).map(({ detection_id }) => detection_id);
+    return json({ ids, next: results.length > votedPageSize ? ids.at(-1) : null });
+  } catch (error) {
+    console.error("Vote status request failed", error);
+    return json({ error: "Vote status is temporarily unavailable. Try again shortly." }, 503);
+  }
 }
 
 async function readChoice(request) {
@@ -48,6 +75,9 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+
+    const voted = /^\/api\/voted\/([a-f0-9]{24})$/.exec(url.pathname);
+    if (voted) return readVotedPage(request, env.DB, url, voted[1]);
 
     const match = /^\/api\/votes\/([a-f0-9]{24})\/([1-9][0-9]{0,8})$/.exec(url.pathname);
     if (!match) return json({ error: "Detection not found." }, 404);

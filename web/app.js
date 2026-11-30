@@ -8,11 +8,18 @@ const mobile = matchMedia("(max-width: 720px)");
 const voteButtons = Array.from(document.querySelectorAll("[data-choice]"));
 const layerButtons = Array.from(document.querySelectorAll("[data-layer]"));
 const filters = Array.from(document.querySelectorAll("[name=filter]"));
+const voteFilters = Array.from(document.querySelectorAll("[name=vote-filter]"));
 const maxZoom = 19;
+const detectionViewMeters = 180;
 
 let dataset, points, clusterWorker, moveFrame, voteRequest, focusMarker;
 let token = 0;
 let lagoonOnly = false;
+let voteFilter = "all";
+let votedIds = new Set();
+let voteIndexRequest;
+let voteIndexLoadedAt = 0;
+const votesDuringIndexLoad = new Set();
 let activeLayer = "streets";
 let selected = null;
 let groupIds = null;
@@ -92,6 +99,16 @@ function changeLayer(name) {
   activeLayer = name;
   baseLayers[name].addTo(map);
   layerButtons.forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.layer === name)));
+  byId("inspect").textContent = name === "aerial" ? "Recenter on detection" : "View aerial imagery";
+}
+
+function focusDetection() {
+  if (!selected) return;
+  const location = L.latLng(selected.lat, selected.lon);
+  const detailZoom = map.getBoundsZoom(location.toBounds(detectionViewMeters), false, [32, 32]);
+  map.setView(location, Math.max(detailZoom, map.getZoom()), { animate: false });
+  changeLayer("aerial");
+  if (mobile.matches) byId("map").scrollIntoView({ block: "start" });
 }
 
 function fitDataset() {
@@ -110,6 +127,7 @@ function queueViewport() {
       token: nextToken,
       zoom: map.getZoom(),
       lagoonOnly,
+      voteFilter,
       bounds: {
         north: bounds.getNorth(), south: bounds.getSouth(),
         west: bounds.getWest(), east: bounds.getEast(),
@@ -210,7 +228,7 @@ function showPanel(panel, focus = false) {
   ["empty", "group", "detail"].forEach((name) => { byId(name).hidden = name !== panel; });
   if (focus) {
     byId(`${panel}-title`).focus({ preventScroll: true });
-    byId("review").scrollIntoView({ block: "nearest" });
+    if (panel !== "detail" || !mobile.matches) byId("review").scrollIntoView({ block: "nearest" });
   }
 }
 
@@ -259,6 +277,7 @@ function selectDetection(id, fromGroup = false) {
   byId("lagoon").textContent = `${lagoon ? "Detected" : "Not detected"} · ${percent.format(lagoonConfidence)}`;
   byId("source").textContent = dataset.sources[source];
   showPanel("detail", true);
+  focusDetection();
   highlightSelected();
   loadVotes();
 }
@@ -302,6 +321,7 @@ async function loadVotes() {
   try {
     const state = await requestVotes({ signal: request.signal });
     if (request.signal.aborted) return;
+    if (state.correct + state.incorrect > 0) rememberVoted(selected.id);
     voteState = state;
     renderVote({ message: state.choice ? "You can change your vote." : "" });
   } catch (error) {
@@ -311,17 +331,83 @@ async function loadVotes() {
 
 async function vote(choice) {
   if (!selected || !voteState || voteState.choice === choice) return;
+  const id = selected.id;
   const request = new AbortController();
   voteRequest = request;
   renderVote({ message: "Saving your vote…", busy: true });
   try {
-    const state = await requestVotes({ choice, signal: request.signal });
+    // A save can complete after the reviewer moves to another detection.
+    const state = await requestVotes({ choice });
+    rememberVoted(id);
     if (request.signal.aborted) return;
     voteState = state;
     renderVote({ message: "Your vote was saved." });
   } catch (error) {
     if (!request.signal.aborted) renderVote({ message: error.message, error: true });
   }
+}
+
+function rememberVoted(id) {
+  if (voteIndexRequest) votesDuringIndexLoad.add(id);
+  if (votedIds.has(id)) return;
+  votedIds.add(id);
+  clusterWorker.postMessage({ votedId: id });
+  if (voteFilter === "unvoted" && groupIds?.includes(id)) {
+    groupIds = groupIds.filter((groupId) => groupId !== id);
+    if (!groupIds.length) groupIds = null;
+    if (!selected) {
+      if (groupIds) showGroup(groupIds);
+      else closeReview(false);
+    }
+  }
+  if (voteFilter !== "all") queueViewport();
+}
+
+async function fetchVotedIds() {
+  const ids = new Set();
+  let after = 0;
+  do {
+    const response = await fetch(`/api/voted/${dataset.version}?after=${after}`);
+    const page = await response.json().catch(() => null);
+    if (!response.ok || !Array.isArray(page?.ids)) {
+      throw new Error(page?.error ?? "Vote status is temporarily unavailable. Try again shortly.");
+    }
+    page.ids.forEach((id) => ids.add(id));
+    after = page.next;
+  } while (after !== null);
+
+  for (const id of votesDuringIndexLoad) ids.add(id);
+  votedIds = ids;
+  clusterWorker.postMessage({ votedIds });
+  voteIndexLoadedAt = Date.now();
+}
+
+async function applyVoteFilter(input) {
+  const status = byId("vote-filter-status");
+  status.textContent = "";
+  if (input.value !== "all" && Date.now() - voteIndexLoadedAt >= 30_000) {
+    status.textContent = "Loading community vote status…";
+    voteIndexRequest ??= fetchVotedIds().finally(() => {
+      voteIndexRequest = null;
+      votesDuringIndexLoad.clear();
+    });
+    try {
+      await voteIndexRequest;
+    } catch (error) {
+      if (input.checked) {
+        voteFilters.find((option) => option.value === voteFilter).checked = true;
+        status.textContent = error.message;
+      }
+      return;
+    }
+    if (!input.checked) return;
+    status.textContent = "";
+  }
+
+  voteFilter = input.value;
+  const selectedMatches = !selected || voteFilter === "all" || votedIds.has(selected.id) === (voteFilter === "voted");
+  if (!selectedMatches || groupIds) closeReview(false);
+  queueViewport();
 }
 
 map.on("moveend zoomend resize", queueViewport);
@@ -332,6 +418,7 @@ filters.forEach((input) => input.addEventListener("change", () => {
   if ((selected && lagoonOnly && !selected.lagoon) || groupIds) closeReview(false);
   queueViewport();
 }));
+voteFilters.forEach((input) => input.addEventListener("change", () => applyVoteFilter(input)));
 byId("close-detail").addEventListener("click", () => closeReview());
 byId("close-group").addEventListener("click", () => closeReview());
 byId("retry-votes").addEventListener("click", loadVotes);
@@ -339,12 +426,7 @@ byId("reset").addEventListener("click", () => {
   closeReview(false);
   fitDataset();
 });
-byId("inspect").addEventListener("click", () => {
-  if (!selected) return;
-  changeLayer("aerial");
-  map.setView([selected.lat, selected.lon], Math.max(map.getZoom(), 16));
-  if (mobile.matches) byId("map").scrollIntoView({ block: "start" });
-});
+byId("inspect").addEventListener("click", focusDetection);
 voteButtons.forEach((button) => button.addEventListener("click", () => vote(button.dataset.choice)));
 
 async function loadMap() {
@@ -366,6 +448,7 @@ async function loadMap() {
     clusterWorker.onerror = failMap;
     points = new DataView(data);
     clusterWorker.postMessage({ points: data });
+    byId("vote-filter").disabled = false;
     queueViewport();
   } catch (error) {
     console.error(error);
